@@ -1,3 +1,4 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap");
 @import 'tailwindcss';
 
 @layer base {
@@ -6,8 +7,19 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  body {
+    font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+    color: #334155;
+    background: #f6f8f9;
+  }
+
+  button,
+  select {
+    cursor: pointer;
+  }
+
   :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
-    outline: 2px solid currentColor;
+    outline: 2px solid #159e9a;
     outline-offset: 2px;
   }
 
@@ -20,5 +32,29 @@
       scroll-behavior: auto !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+
+@layer components {
+  .input {
+    width: 100%;
+    border: 1px solid #dce3e8;
+    border-radius: 0.625rem;
+    background-color: white;
+    padding: 0.72rem 0.85rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: #29465d;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+  }
+
+  .input::placeholder {
+    color: #a8b2bd;
+  }
+
+  .input:focus {
+    outline: none;
+    border-color: #159e9a;
+    box-shadow: 0 0 0 3px rgba(21, 158, 154, 0.1);
   }
 }
