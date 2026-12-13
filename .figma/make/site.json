@@ -1,1 +1,10 @@
-{}
+{
+  "description": "Helps university employees submit water quality samples and administrators review pH and TDS results, track submissions, and generate filtered reports.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
