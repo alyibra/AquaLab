@@ -1,4 +1,4 @@
-import { FormEvent, ReactNode, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
 
 type Role = "employee" | "admin";
 type Page =
@@ -18,10 +18,16 @@ type Sample = {
   dispenser: string;
   ph: number;
   tds: number;
-  status: "Pending review" | "Approved" | "Needs correction";
+  status: "Pending review" | "Approved" | "Rejected" | "Needs correction";
   submittedBy: string;
   notes?: string;
 };
+
+const dormitories = ["Boy Dorm", "Girls", "Sky"] as const;
+const displayLocation = (location: string) =>
+  ["Al-Zahraa Dormitory", "University Dormitory B"].includes(location)
+    ? "Legacy dormitory (unmapped)"
+    : location;
 
 const samples: Sample[] = [
   { id: "AQ-250619", date: "18 Jun 2025", location: "Faculty of Science", type: "Faculty", lab: "Lab 1", dispenser: "SCI-GF-04", ph: 7.2, tds: 318, status: "Pending review", submittedBy: "Maya Hassan", notes: "Collected after a 30-second flush." },
@@ -30,6 +36,27 @@ const samples: Sample[] = [
   { id: "AQ-250616", date: "16 Jun 2025", location: "University Dormitory B", type: "Dormitory", lab: "Lab 2", dispenser: "DMB-01-03", ph: 8.1, tds: 612, status: "Approved", submittedBy: "Omar Salem" },
   { id: "AQ-250615", date: "15 Jun 2025", location: "Faculty of Arts", type: "Faculty", lab: "Lab 1", dispenser: "ART-1F-02", ph: 6.4, tds: 355, status: "Needs correction", submittedBy: "Maya Hassan" },
 ];
+const STORAGE_KEY = "aqualab-prototype-samples-v1";
+const loadSamples = (): Sample[] => {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved ? JSON.parse(saved) as Sample[] : samples;
+  } catch { return samples; }
+};
+
+function savePdf(lines: string[]) {
+  const esc = (s: string) => s.normalize("NFKD").replace(/[^\x20-\x7E]/g, "-").replace(/[\\()]/g, "\\$&");
+  const content = ["BT", "/F1 10 Tf", "50 790 Td", ...lines.flatMap((line, i) => [i ? "0 -17 Td" : "", `(${esc(line)}) Tj`]).filter(Boolean), "ET"].join("\n");
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${content.length} >>\nstream\n${content}\nendstream`];
+  let pdf = "%PDF-1.4\n"; const offsets = [0];
+  objects.forEach((obj, i) => { offsets.push(pdf.length); pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`; });
+  const xref = pdf.length; pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.slice(1).forEach((offset) => { pdf += `${String(offset).padStart(10, "0")} 00000 n \n`; });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
+  const link = document.createElement("a"); link.href = url; link.download = "aqualab-report.pdf"; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 const icons: Record<string, ReactNode> = {
   dashboard: <path d="M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z" />,
@@ -207,7 +234,7 @@ function SamplesTable({ rows, review, onReview }: { rows: Sample[]; review?: boo
         </tr></thead>
         <tbody>{rows.map((s) => (
           <tr key={s.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/70">
-            <td className="px-5 py-4 font-semibold text-[#173B57]">{s.id}</td><td className="px-4 py-4 text-slate-500">{s.date}</td><td className="px-4 py-4 text-slate-700">{s.location}</td><td className="px-4 py-4 text-slate-700">{s.ph.toFixed(1)}</td><td className="px-4 py-4 text-slate-700">{s.tds}</td><td className="px-4 py-4"><Badge status={s.status} /></td>
+            <td className="px-5 py-4 font-semibold text-[#173B57]">{s.id}</td><td className="px-4 py-4 text-slate-500">{s.date}</td><td className="px-4 py-4 text-slate-700">{displayLocation(s.location)}</td><td className="px-4 py-4 text-slate-700">{s.ph.toFixed(1)}</td><td className="px-4 py-4 text-slate-700">{s.tds}</td><td className="px-4 py-4"><Badge status={s.status} /></td>
             {review && <td className="px-5 py-4 text-right"><button onClick={() => onReview?.(s)} className="inline-flex items-center gap-1 text-xs font-semibold text-[#159E9A]">Review <Icon name="chevron" size={15} /></button></td>}
           </tr>
         ))}</tbody>
@@ -225,76 +252,91 @@ function Panel({ title, action, children }: { title: string; action?: ReactNode;
   );
 }
 
-function EmployeeDashboard({ setPage }: { setPage: (p: Page) => void }) {
+function EmployeeDashboard({ setPage, rows }: { setPage: (p: Page) => void; rows: Sample[] }) {
   return (
     <>
       <div className="mb-7 flex flex-col items-start justify-between gap-4 rounded-xl bg-[#EAF6F5] p-6 sm:flex-row sm:items-center">
         <div><h2 className="text-xl font-semibold text-[#173B57]">Welcome back, Maya</h2><p className="mt-1 text-sm text-slate-500">Ready to record today’s water quality measurements?</p></div>
         <button onClick={() => setPage("add")} className="inline-flex items-center gap-2 rounded-lg bg-[#159E9A] px-4 py-3 text-sm font-semibold text-white hover:bg-[#118985]"><Icon name="add" size={18} />Add New Sample</button>
       </div>
-      <div className="mb-7 grid gap-4 sm:grid-cols-2"><Stat label="Total Samples" value="24" note="This semester" /><Stat label="Pending Submissions" value="2" note="Awaiting review" /></div>
-      <Panel title="Recent Samples" action={<button onClick={() => setPage("samples")} className="text-xs font-semibold text-[#159E9A]">View all</button>}><SamplesTable rows={samples.slice(0, 4)} /></Panel>
+      <div className="mb-7 grid gap-4 sm:grid-cols-2"><Stat label="Total Samples" value={String(rows.length)} note="All records" /><Stat label="Pending Submissions" value={String(rows.filter(s => s.status === "Pending review").length)} note="Awaiting review" /></div>
+      <Panel title="Recent Samples" action={<button onClick={() => setPage("samples")} className="text-xs font-semibold text-[#159E9A]">View all</button>}><SamplesTable rows={rows.slice(0, 4)} /></Panel>
     </>
   );
 }
 
-function MiniChart({ kind }: { kind: "ph" | "tds" }) {
+function MiniChart({ kind, rows }: { kind: "ph" | "tds"; rows: Sample[] }) {
   const ph = kind === "ph";
+  const readings = rows.filter((s) => s.status === "Approved").slice().reverse();
+  const values = readings.map((s) => ph ? s.ph : s.tds);
+  const rawMin = values.length ? Math.min(...values) : 0;
+  const rawMax = values.length ? Math.max(...values) : 1;
+  const span = rawMax - rawMin;
+  const step = span === 0 ? (ph ? 0.5 : Math.max(1, Math.ceil(rawMax / 4 / 10) * 10)) : (ph ? 0.5 : Math.pow(10, Math.floor(Math.log10(span / 4))));
+  const tickStep = ph ? step : step * (span / step / 4 > 5 ? 5 : span / step / 4 > 2 ? 2 : 1);
+  const min = Math.max(ph ? 0 : 0, Math.floor((rawMin - (span ? span * 0.12 : tickStep)) / tickStep) * tickStep);
+  const max = Math.min(ph ? 14 : Infinity, Math.ceil((rawMax + (span ? span * 0.12 : tickStep)) / tickStep) * tickStep || tickStep);
+  const ticks = Array.from({ length: 5 }, (_, i) => max - ((max - min) * i) / 4);
+  const points = readings.map((s, i) => ({ x: readings.length < 2 ? 210 : 30 + (i * 375) / (readings.length - 1), y: 112 - (((ph ? s.ph : s.tds) - min) / (max - min || 1)) * 92, value: ph ? s.ph : s.tds }));
+  const average = values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
   return (
     <Panel title={ph ? "pH measurements" : "TDS measurements"}>
       <div className="p-5">
-        <div className="mb-5 flex items-baseline gap-2"><strong className="text-2xl text-[#173B57]">{ph ? "7.2" : "409"}</strong><span className="text-xs text-slate-400">{ph ? "average pH" : "average mg/L"}</span></div>
+        <div className="mb-5 flex items-baseline gap-2"><strong className="text-2xl text-[#173B57]">{average === null ? "—" : average.toFixed(ph ? 1 : 0)}</strong><span className="text-xs text-slate-400">{ph ? "average pH" : "average mg/L"} · approved samples</span></div>
         <svg viewBox="0 0 420 150" className="h-36 w-full overflow-visible" role="img" aria-label={`${kind} chart for the past six weeks`}>
-          {[20, 65, 110].map((y) => <line key={y} x1="28" x2="410" y1={y} y2={y} stroke="#E8EDF0" strokeWidth="1" />)}
-          <path d={ph ? "M30 83 L105 65 L180 73 L255 43 L330 58 L405 48" : "M30 85 L105 66 L180 91 L255 55 L330 72 L405 38"} fill="none" stroke={ph ? "#173B57" : "#159E9A"} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-          {(ph ? [[30,83],[105,65],[180,73],[255,43],[330,58],[405,48]] : [[30,85],[105,66],[180,91],[255,55],[330,72],[405,38]]).map(([x,y]) => <circle key={x} cx={x} cy={y} r="3.5" fill="white" stroke={ph ? "#173B57" : "#159E9A"} strokeWidth="2" />)}
-          {["W1","W2","W3","W4","W5","W6"].map((w, i) => <text key={w} x={30 + i*75} y="138" textAnchor="middle" fill="#94A3B8" fontSize="10">{w}</text>)}
+          {ticks.map((t, i) => <g key={i}><line x1="48" x2="410" y1={20 + i * 23} y2={20 + i * 23} stroke="#E8EDF0" /><text x="42" y={23 + i * 23} textAnchor="end" fill="#64748B" fontSize="9">{t.toFixed(ph ? 1 : 0)}</text></g>)}
+          {points.length > 1 && <path d={points.map((p, i) => `${i ? "L" : "M"}${p.x} ${p.y}`).join(" ")} fill="none" stroke={ph ? "#173B57" : "#159E9A"} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />}
+          {points.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r="3.5" fill="white" stroke={ph ? "#173B57" : "#159E9A"} strokeWidth="2"><title>{p.value}{ph ? " pH" : " mg/L"}</title></circle>)}
+          {!points.length && <text x="225" y="75" textAnchor="middle" fill="#64748B" fontSize="11">No approved readings</text>}
         </svg>
       </div>
     </Panel>
   );
 }
 
-function AdminDashboard({ setPage, select }: { setPage: (p: Page) => void; select: (s: Sample) => void }) {
+function AdminDashboard({ setPage, select, rows }: { setPage: (p: Page) => void; select: (s: Sample) => void; rows: Sample[] }) {
   const review = (s: Sample) => { select(s); setPage("review"); };
+  const approved = rows.filter(s => s.status === "Approved");
+  const pending = rows.filter(s => s.status === "Pending review").length;
   return (
     <>
       <div className="mb-7"><h2 className="text-xl font-semibold text-[#173B57]">Welcome back, Dr. Nour</h2><p className="mt-1 text-sm text-slate-500">Here’s the latest activity across AquaLab.</p></div>
-      <div className="mb-7 grid gap-4 sm:grid-cols-3"><Stat label="Total Samples" value="148" note="+12 this week" /><Stat label="Pending Reviews" value="6" note="Needs attention" /><Stat label="Locations Tested" value="18" note="Across campus" /></div>
-      <div className="mb-7 grid gap-5 xl:grid-cols-2"><MiniChart kind="tds" /><MiniChart kind="ph" /></div>
+      <div className="mb-7 grid gap-4 sm:grid-cols-3"><Stat label="Total Samples" value={String(rows.length)} /><Stat label="Pending Reviews" value={String(pending)} note="Needs attention" /><Stat label="Locations Tested" value={String(new Set(rows.map(s=>s.location)).size)} note={`${approved.length} approved`} /></div>
+      <div className="mb-7 grid gap-5 xl:grid-cols-2"><MiniChart kind="tds" rows={rows} /><MiniChart kind="ph" rows={rows} /></div>
       <Panel title="Recent submissions" action={<button onClick={() => setPage("review-list")} className="text-xs font-semibold text-[#159E9A]">Review queue</button>}><SamplesTable rows={samples.slice(0, 4)} review onReview={review} /></Panel>
     </>
   );
 }
 
-function AddSample({ done }: { done: () => void }) {
+function AddSample({ done, onSubmit }: { done: () => void; onSubmit: (sample: Omit<Sample, "id" | "status" | "submittedBy">) => void }) {
   const [type, setType] = useState("Faculty");
   const [submitted, setSubmitted] = useState(false);
+  const [sampleId, setSampleId] = useState("");
   if (submitted) return (
     <div className="mx-auto max-w-xl rounded-xl border border-slate-200 bg-white p-10 text-center">
       <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#E7F6F4] text-[#159E9A]"><Icon name="check" size={27} /></div>
       <h2 className="mt-5 text-xl font-semibold text-[#173B57]">Sample submitted</h2>
-      <p className="mt-2 text-sm leading-6 text-slate-500">Sample AQ-250620 was sent to the admin review queue.</p>
+      <p className="mt-2 text-sm leading-6 text-slate-500">Sample {sampleId} was sent to the admin review queue.</p>
       <button onClick={done} className="mt-6 rounded-lg bg-[#159E9A] px-5 py-2.5 text-sm font-semibold text-white">Return to dashboard</button>
     </div>
   );
   return (
-    <form onSubmit={(e) => { e.preventDefault(); setSubmitted(true); }} className="max-w-4xl">
+    <form onSubmit={(e) => { e.preventDefault(); const form = e.currentTarget; const data = new FormData(form); const id = `AQ-${Date.now().toString().slice(-6)}`; onSubmit({ date: new Date(String(data.get("date") ?? "")).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }), location: String(data.get("location")), type: type as Sample["type"], lab: String(data.get("lab")) as Sample["lab"], dispenser: String(data.get("dispenser")), ph: Number(data.get("ph")), tds: Number(data.get("tds")), notes: String(data.get("notes") ?? "") }); setSampleId(id); setSubmitted(true); }} className="max-w-4xl">
       <Panel title="Sample information" action={<span className="text-xs text-slate-400">All fields except notes are required</span>}>
         <div className="grid gap-x-5 gap-y-5 p-6 md:grid-cols-2">
           <Field label="Sample ID" hint="Automatically generated"><input className="input bg-slate-50 text-slate-500" value="AQ-250620" readOnly /></Field>
-          <Field label="Laboratory"><select className="input" defaultValue="Lab 1"><option>Lab 1</option><option>Lab 2</option></select></Field>
-          <Field label="Sampling date"><input className="input" type="date" defaultValue="2025-06-20" required /></Field>
+          <Field label="Laboratory"><select name="lab" className="input" defaultValue="Lab 1"><option>Lab 1</option><option>Lab 2</option></select></Field>
+          <Field label="Sampling date"><input name="date" className="input" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required /></Field>
           <Field label="Location type"><select className="input" value={type} onChange={(e) => setType(e.target.value)}><option>Faculty</option><option>Dormitory</option></select></Field>
-          <Field label={`${type} name`}><select className="input" defaultValue=""><option value="" disabled>Select {type.toLowerCase()}</option>{type === "Faculty" ? <><option>Faculty of Science</option><option>Faculty of Engineering</option><option>Faculty of Arts</option></> : <><option>Al-Zahraa Dormitory</option><option>University Dormitory B</option></>}</select></Field>
-          <Field label="Dispenser identification"><input className="input" placeholder="e.g. SCI-GF-04" required /></Field>
+          <Field label={`${type} name`}><select key={type} name="location" className="input" defaultValue="" required><option value="" disabled>Select {type.toLowerCase()}</option>{type === "Faculty" ? <><option>Faculty of Science</option><option>Faculty of Engineering</option><option>Faculty of Arts</option></> : dormitories.map((name) => <option key={name}>{name}</option>)}</select></Field>
+          <Field label="Dispenser identification"><input name="dispenser" className="input" placeholder="e.g. SCI-GF-04" required /></Field>
         </div>
       </Panel>
       <div className="mt-5"><Panel title="Measurements">
         <div className="grid gap-5 p-6 md:grid-cols-2">
-          <Field label="pH measurement" hint="Reference: 6.5–8.5"><input className="input" type="number" step="0.1" min="0" max="14" placeholder="e.g. 7.2" required /></Field>
-          <Field label="TDS measurement" hint="mg/L"><input className="input" type="number" min="0" placeholder="e.g. 320" required /></Field>
-          <div className="md:col-span-2"><Field label="Notes" hint="Optional"><textarea className="input min-h-24 resize-y" placeholder="Add collection or measurement notes..." /></Field></div>
+          <Field label="pH measurement" hint="Reference: 6.5–8.5"><input name="ph" className="input" type="number" step="0.1" min="0" max="14" placeholder="e.g. 7.2" required /></Field>
+          <Field label="TDS measurement" hint="mg/L"><input name="tds" className="input" type="number" min="0" step="1" placeholder="e.g. 320" required /></Field>
+          <div className="md:col-span-2"><Field label="Notes" hint="Optional"><textarea name="notes" className="input min-h-24 resize-y" placeholder="Add collection or measurement notes..." /></Field></div>
         </div>
       </Panel></div>
       <div className="mt-6 flex justify-end"><button className="rounded-lg bg-[#159E9A] px-6 py-3 text-sm font-semibold text-white hover:bg-[#118985]">Submit Sample</button></div>
@@ -302,7 +344,7 @@ function AddSample({ done }: { done: () => void }) {
   );
 }
 
-function ReviewSample({ sample, back }: { sample: Sample; back: () => void }) {
+function ReviewSample({ sample, back, update }: { sample: Sample; back: () => void; update: (id: string, status: Sample["status"], reason?: string) => void }) {
   const [reason, setReason] = useState("");
   const [result, setResult] = useState("");
   if (result) return <div className="max-w-xl rounded-xl border border-slate-200 bg-white p-9 text-center"><div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[#E7F6F4] text-[#159E9A]"><Icon name="check" /></div><h2 className="mt-4 text-xl font-semibold text-[#173B57]">Submission {result}</h2><p className="mt-2 text-sm text-slate-500">The employee will be notified of this review.</p><button onClick={back} className="mt-6 rounded-lg bg-[#173B57] px-5 py-2.5 text-sm font-semibold text-white">Back to review queue</button></div>;
@@ -313,7 +355,7 @@ function ReviewSample({ sample, back }: { sample: Sample; back: () => void }) {
         <Panel title={`Sample ${sample.id}`} action={<Badge status={sample.status} />}>
           <div className="grid gap-x-8 gap-y-5 p-6 sm:grid-cols-2">
             {[
-              ["Sampling date", sample.date], ["Laboratory", sample.lab], ["Location type", sample.type], ["Location", sample.location],
+              ["Sampling date", sample.date], ["Laboratory", sample.lab], ["Location type", sample.type], ["Location", displayLocation(sample.location)],
               ["Dispenser ID", sample.dispenser], ["Submitted by", sample.submittedBy],
             ].map(([k,v]) => <div key={k}><p className="text-xs text-slate-400">{k}</p><p className="mt-1 text-sm font-semibold text-[#29465D]">{v}</p></div>)}
             <div className="sm:col-span-2"><p className="text-xs text-slate-400">Notes</p><p className="mt-1 text-sm text-slate-600">{sample.notes || "No notes provided."}</p></div>
@@ -337,33 +379,41 @@ function ReviewSample({ sample, back }: { sample: Sample; back: () => void }) {
       <div className="mt-5 rounded-xl border border-slate-200 bg-white p-6">
         <Field label="Reason for correction" hint="Required only when returning"><textarea value={reason} onChange={(e) => setReason(e.target.value)} className="input min-h-20" placeholder="Explain what needs to be corrected..." /></Field>
         <div className="mt-5 flex flex-wrap justify-end gap-3">
-          <button onClick={() => reason.trim() && setResult("returned for correction")} className="rounded-lg border border-[#C55E55] px-5 py-2.5 text-sm font-semibold text-[#A4463F] disabled:opacity-40" disabled={!reason.trim()}>Return for Correction</button>
-          <button onClick={() => setResult("approved")} className="inline-flex items-center gap-2 rounded-lg bg-[#159E9A] px-5 py-2.5 text-sm font-semibold text-white"><Icon name="check" size={17} />Approve</button>
+          <button onClick={() => { if (reason.trim()) { update(sample.id, "Needs correction", reason.trim()); setResult("returned for correction"); } }} className="rounded-lg border border-[#C55E55] px-5 py-2.5 text-sm font-semibold text-[#A4463F] disabled:opacity-40" disabled={!reason.trim()}>Request Correction</button>
+          <button onClick={() => { update(sample.id, "Approved"); setResult("approved"); }} className="inline-flex items-center gap-2 rounded-lg bg-[#159E9A] px-5 py-2.5 text-sm font-semibold text-white"><Icon name="check" size={17} />Approve</button>
+          <button onClick={() => { update(sample.id, "Rejected", reason.trim() || "Rejected by administrator"); setResult("rejected"); }} className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-600">Reject</button>
         </div>
       </div>
     </div>
   );
 }
 
-function Reports() {
-  const [generated, setGenerated] = useState(false);
+function Reports({ rows }: { rows: Sample[] }) {
+  const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [dorm, setDorm] = useState("All dormitories"); const [status, setStatus] = useState("All statuses");
+  const filtered = rows.filter((s) => {
+    const date = new Date(s.date).getTime();
+    return (!from || date >= new Date(`${from}T00:00:00`).getTime()) && (!to || date <= new Date(`${to}T23:59:59`).getTime()) && (dorm === "All dormitories" || s.location === dorm) && (status === "All statuses" || s.status === status);
+  });
+  const phValues = filtered.map(s => s.ph); const tdsValues = filtered.map(s => s.tds);
+  const avg = (arr: number[]) => arr.length ? (arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1) : "—";
+  const range = (arr: number[]) => arr.length ? `${Math.min(...arr)} — ${Math.max(...arr)}` : "No data";
   return (
     <>
       <Panel title="Report filters">
         <div className="grid gap-4 p-5 md:grid-cols-2 xl:grid-cols-4">
-          <Field label="Date range"><select className="input"><option>Last 30 days</option><option>This semester</option><option>Custom range</option></select></Field>
-          <Field label="Faculty"><select className="input"><option>All faculties</option><option>Faculty of Science</option><option>Faculty of Engineering</option><option>Faculty of Arts</option></select></Field>
-          <Field label="Dormitory"><select className="input"><option>All dormitories</option><option>Al-Zahraa Dormitory</option><option>University Dormitory B</option></select></Field>
-          <Field label="Laboratory"><select className="input"><option>All laboratories</option><option>Lab 1</option><option>Lab 2</option></select></Field>
+          <Field label="From"><input className="input" type="date" value={from} onChange={e=>setFrom(e.target.value)} /></Field>
+          <Field label="To"><input className="input" type="date" value={to} onChange={e=>setTo(e.target.value)} /></Field>
+          <Field label="Dormitory"><select className="input" value={dorm} onChange={e=>setDorm(e.target.value)}><option>All dormitories</option>{dormitories.map((name) => <option key={name}>{name}</option>)}</select></Field>
+          <Field label="Status"><select className="input" value={status} onChange={e=>setStatus(e.target.value)}><option>All statuses</option><option>Pending review</option><option>Approved</option><option>Needs correction</option><option>Rejected</option></select></Field>
         </div>
       </Panel>
-      <div className="my-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Stat label="Samples" value="38" /><Stat label="Average pH" value="7.2" /><Stat label="Average TDS" value="409" note="mg/L" /><Stat label="Locations" value="12" /></div>
-      <Panel title="Measurement summary" action={<button onClick={() => setGenerated(true)} className="inline-flex items-center gap-2 rounded-lg bg-[#159E9A] px-4 py-2.5 text-xs font-semibold text-white"><Icon name="download" size={16} />Generate PDF Report</button>}>
+      <div className="my-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Stat label="Samples" value={String(filtered.length)} /><Stat label="Average pH" value={avg(phValues)} /><Stat label="Average TDS" value={avg(tdsValues)} note="mg/L" /><Stat label="Locations" value={String(new Set(filtered.map(s=>s.location)).size)} /></div>
+      <Panel title="Measurement summary" action={<button onClick={() => savePdf(["AquaLab Water Quality Report", `Generated: ${new Date().toLocaleString()}`, `Samples: ${filtered.length}`, `Average pH: ${avg(phValues)}`, `Average TDS: ${avg(tdsValues)} mg/L`, `pH range: ${range(phValues)}`, `TDS range: ${range(tdsValues)} mg/L`, "", ...filtered.map(s => `${s.id} | ${s.date} | ${displayLocation(s.location)} | pH ${s.ph} | TDS ${s.tds} mg/L | ${s.status}`)])} className="inline-flex items-center gap-2 rounded-lg bg-[#159E9A] px-4 py-2.5 text-xs font-semibold text-white"><Icon name="download" size={16} />Download PDF</button>}>
         <div className="grid gap-8 p-6 lg:grid-cols-2">
-          <div><div className="mb-3 flex justify-between text-sm"><span className="font-semibold text-[#173B57]">pH range</span><span className="text-slate-500">6.4 — 8.1</span></div><div className="relative h-2 rounded-full bg-slate-100"><div className="absolute left-[34%] right-[19%] h-2 rounded-full bg-[#173B57]" /></div><div className="mt-2 flex justify-between text-[10px] text-slate-400"><span>0</span><span>Reference 6.5–8.5</span><span>14</span></div></div>
-          <div><div className="mb-3 flex justify-between text-sm"><span className="font-semibold text-[#173B57]">TDS range</span><span className="text-slate-500">248 — 712 mg/L</span></div><div className="relative h-2 rounded-full bg-slate-100"><div className="h-2 w-[59%] rounded-full bg-[#159E9A]" /></div><div className="mt-2 flex justify-between text-[10px] text-slate-400"><span>0</span><span>600</span><span>1,000+</span></div></div>
+          <div><div className="mb-3 flex justify-between text-sm"><span className="font-semibold text-[#173B57]">pH range</span><span className="text-slate-500">{range(phValues)}</span></div><p className="text-xs text-slate-500">Reference: 6.5–8.5</p></div>
+          <div><div className="mb-3 flex justify-between text-sm"><span className="font-semibold text-[#173B57]">TDS range</span><span className="text-slate-500">{range(tdsValues)} mg/L</span></div><p className="text-xs text-slate-500">mg/L</p></div>
         </div>
-        {generated && <div className="mx-6 mb-6 rounded-lg bg-[#EAF6F5] px-4 py-3 text-sm text-[#197361]">Demo report generated successfully. In a production environment, your PDF download would begin now.</div>}
+        <div className="border-t border-slate-100 px-6 py-4"><SamplesTable rows={filtered} /></div>
       </Panel>
     </>
   );
@@ -373,15 +423,20 @@ function App() {
   const [role, setRole] = useState<Role | null>(null);
   const [page, setPage] = useState<Page>("dashboard");
   const [menu, setMenu] = useState(false);
-  const [selected, setSelected] = useState<Sample>(samples[0]);
+  const [rows, setRows] = useState<Sample[]>(loadSamples);
+  const [selectedId, setSelectedId] = useState(samples[0].id);
+  useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(rows)); }, [rows]);
+  const selected = rows.find(s => s.id === selectedId) ?? rows[0] ?? samples[0];
+  const addSample = (sample: Omit<Sample, "id" | "status" | "submittedBy">) => setRows(current => [{ ...sample, id: `AQ-${Date.now().toString().slice(-6)}`, status: "Pending review", submittedBy: role === "admin" ? "Dr. Nour Adel" : "Maya Hassan" }, ...current]);
+  const updateSample = (id: string, status: Sample["status"], reason?: string) => setRows(current => current.map(s => s.id === id ? { ...s, status, notes: reason ? `${s.notes ? `${s.notes} | ` : ""}${status}: ${reason}` : s.notes } : s));
   const content = useMemo(() => {
     if (!role) return null;
-    if (page === "dashboard") return role === "admin" ? <AdminDashboard setPage={setPage} select={setSelected} /> : <EmployeeDashboard setPage={setPage} />;
-    if (page === "add") return <AddSample done={() => setPage("dashboard")} />;
-    if (page === "reports") return <Reports />;
-    if (page === "review") return <ReviewSample sample={selected} back={() => setPage("review-list")} />;
-    return <Panel title={page === "review-list" ? "Submissions awaiting review" : role === "admin" ? "All samples" : "My samples"}><SamplesTable rows={page === "review-list" ? samples.filter(s => s.status === "Pending review") : samples} review={page === "review-list"} onReview={(s) => { setSelected(s); setPage("review"); }} /></Panel>;
-  }, [role, page, selected]);
+    if (page === "dashboard") return role === "admin" ? <AdminDashboard setPage={setPage} select={(s) => setSelectedId(s.id)} rows={rows} /> : <EmployeeDashboard setPage={setPage} rows={rows} />;
+    if (page === "add") return <AddSample done={() => setPage("dashboard")} onSubmit={addSample} />;
+    if (page === "reports") return <Reports rows={rows} />;
+    if (page === "review") return <ReviewSample sample={selected} back={() => setPage("review-list")} update={updateSample} />;
+    return <Panel title={page === "review-list" ? "Submissions awaiting review" : role === "admin" ? "All samples" : "My samples"}><SamplesTable rows={page === "review-list" ? rows.filter(s => s.status === "Pending review") : rows} review={page === "review-list"} onReview={(s) => { setSelectedId(s.id); setPage("review"); }} /></Panel>;
+  }, [role, page, selected, rows]);
   if (!role) return <Login onLogin={(r) => { setRole(r); setPage("dashboard"); }} />;
   const titles: Record<Page, [string,string]> = {
     dashboard: ["Dashboard", role === "admin" ? "Overview of laboratory activity and recent submissions." : "Track your samples and submit new measurements."],
